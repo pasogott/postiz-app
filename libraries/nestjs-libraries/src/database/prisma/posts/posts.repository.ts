@@ -222,7 +222,12 @@ export class PostsRepository {
     }
   }
 
-  async getPosts(orgId: string, query: GetPostsDto) {
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    includeAttachments = false,
+    providers?: string[]
+  ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     const endDate = dayjs.utc(query.endDate).toDate();
@@ -241,6 +246,7 @@ export class PostsRepository {
         deletedAt: null as any,
         organizationId: orgId,
         ...(query.customer ? { customerId: query.customer } : {}),
+        ...(providers ? { providerIdentifier: { in: providers } } : {}),
       },
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
@@ -259,6 +265,7 @@ export class PostsRepository {
       group: true,
       creationMethod: true,
       settings: true,
+      ...(includeAttachments ? { image: true } : {}),
       tags: {
         where: {
           tag: {
