@@ -18,6 +18,7 @@ import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 import { isDisposableEmailDomain } from 'disposable-email-domains-js';
 import { isFakeDomain } from 'fakefilter';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
+import { BlockedDomainsService } from '@gitroom/nestjs-libraries/database/prisma/blocked-domains/blocked-domains.service';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 
 @Injectable()
@@ -30,23 +31,20 @@ export class AuthService {
     private _attributionService: AttributionService,
     private _trackService: TrackService,
     private _paymentService: PaymentService,
-    private _mediaService: MediaService
+    private _mediaService: MediaService,
+    private _blockedDomainsService: BlockedDomainsService
   ) {}
 
   // both packages ship their list and match subdomains of a listed domain,
-  // BLOCKED_EMAIL_DOMAINS does the same for the domains they don't have (yet)
-  private isBlockedEmail(email: string) {
+  // BLOCKED_EMAIL_DOMAINS and the super admins' list (/admin/blocked-domains)
+  // do the same for the domains they don't have (yet)
+  private async isBlockedEmail(email: string) {
     const domain = email.split('@').pop();
-    const isListed = (process.env.BLOCKED_EMAIL_DOMAINS || '')
-      .split(',')
-      .map((p) => p.trim().toLowerCase())
-      .filter(Boolean)
-      .some((p) => domain === p || domain.endsWith(`.${p}`));
 
     return (
-      isListed ||
       (process.env.DISALLOW_DISPOSABLE_EMAILS === 'true' &&
-        (isDisposableEmailDomain(domain) || !!isFakeDomain(domain)))
+        (isDisposableEmailDomain(domain) || !!isFakeDomain(domain))) ||
+      (await this._blockedDomainsService.isBlockedDomain(domain))
     );
   }
 
@@ -75,7 +73,7 @@ export class AuthService {
       }
       if (body instanceof CreateOrgUserDto) {
         body.email = body.email.toLowerCase();
-        if (this.isBlockedEmail(body.email)) {
+        if (await this.isBlockedEmail(body.email)) {
           throw new Error('This email domain is not allowed');
         }
       }
@@ -222,7 +220,9 @@ export class AuthService {
       return user;
     }
 
-    if (this.isBlockedEmail((providerUser.email || '').toLowerCase())) {
+    if (
+      await this.isBlockedEmail((providerUser.email || '').toLowerCase())
+    ) {
       throw new Error('This email domain is not allowed');
     }
 
@@ -389,6 +389,7 @@ export class AuthService {
       'Confirm your account deletion',
       `You have asked us to delete your account (${user.email}).<br />To confirm, open <a href="${process.env.FRONTEND_URL}/delete-account/${token}">this link</a>, then click Delete Account.<br />This deletion link is valid until ${validUntil}. If it has expired, you can delete your account yourself from Settings in the app, or contact support for a new deletion link.<br />If you did not ask for this, you can ignore this email.`
     );
+    console.log(`Deletion link issued for account ${user.id}`);
   }
 
   // Opened without signing in: the link itself is the proof, like a reset link
@@ -408,6 +409,9 @@ export class AuthService {
     }
 
     if (await this._userService.isAccountDeleted(payload.id)) {
+      console.log(
+        `Deletion link opened for account ${payload.id}: already deleted`
+      );
       return { deleted: true, valid: false };
     }
 
@@ -417,9 +421,11 @@ export class AuthService {
       !payload.expires ||
       dayjs(payload.expires).isBefore(dayjs())
     ) {
+      console.log(`Deletion link opened for account ${payload.id}: expired`);
       return { deleted: false, valid: false };
     }
 
+    console.log(`Deletion link opened for account ${payload.id}: valid`);
     return {
       deleted: false,
       valid: true,
@@ -441,6 +447,7 @@ export class AuthService {
 
     const { id } = AuthChecker.verifyJWT(token) as { id: string };
     await this.cancelBillingAndDeleteAccount(id);
+    console.log(`Account ${id} deleted from its deletion link`);
   }
 
   async cancelBillingAndDeleteAccount(userId: string) {
