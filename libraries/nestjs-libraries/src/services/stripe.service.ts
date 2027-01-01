@@ -697,6 +697,33 @@ export class StripeService extends PaymentProviderAbstract {
     );
   }
 
+  // The customer and its charges stay, for refunds and disputes
+  async removePaymentMethods(organizationId: string) {
+    if (!process.env.STRIPE_PUBLISHABLE_KEY) {
+      return;
+    }
+    const org = await this._organizationService.getOrgById(organizationId);
+    if (!org?.paymentId?.startsWith('cus_')) {
+      return;
+    }
+
+    const paymentMethods = await stripe.paymentMethods
+      .list({
+        customer: org.paymentId,
+        limit: 100,
+      })
+      .catch((err) => {
+        // the customer was deleted in Stripe, and its payment methods with it
+        if (err?.code === 'resource_missing') {
+          return { data: [] as Stripe.PaymentMethod[] };
+        }
+        throw err;
+      });
+    for (const paymentMethod of paymentMethods.data) {
+      await stripe.paymentMethods.detach(paymentMethod.id);
+    }
+  }
+
   async getCustomerByOrganizationId(organizationId: string) {
     const org = (await this._organizationService.getOrgById(organizationId))!;
     return org.paymentId;
@@ -935,6 +962,11 @@ export class StripeService extends PaymentProviderAbstract {
               : invoice.status === 'uncollectible' || invoice.attempted
               ? 'failed'
               : 'pending',
+          paidWithCredit:
+            invoice.status === 'paid' &&
+            invoice.total > 0 &&
+            invoice.amount_due === 0 &&
+            invoice.starting_balance < 0,
           downloadUrl: invoice.invoice_pdf || null,
           viewUrl: invoice.hosted_invoice_url || null,
         };
@@ -1708,9 +1740,12 @@ export class StripeService extends PaymentProviderAbstract {
   async getCharges(organizationId: string) {
     const org = await this._organizationService.getOrgById(organizationId);
     if (!org?.paymentId?.startsWith('cus_')) {
-      return [];
+      return { charges: [], credit: 0 };
     }
 
+    const customer = (await stripe.customers.retrieve(
+      org.paymentId
+    )) as Stripe.Customer;
     const charges = await stripe.charges.list({
       customer: org.paymentId,
       limit: 100,
@@ -1757,14 +1792,18 @@ export class StripeService extends PaymentProviderAbstract {
       }
     }
 
-    return chargeList.map((charge) => ({
-      ...charge,
-      disputed: !!disputedMap[charge.id],
-      invoice_pdf:
-        charge.invoice && invoicePdfMap[charge.invoice as string]
-          ? invoicePdfMap[charge.invoice as string]
-          : null,
-    }));
+    return {
+      charges: chargeList.map((charge) => ({
+        ...charge,
+        disputed: !!disputedMap[charge.id],
+        invoice_pdf:
+          charge.invoice && invoicePdfMap[charge.invoice as string]
+            ? invoicePdfMap[charge.invoice as string]
+            : null,
+      })),
+      // Stripe keeps the credit as a negative balance, a refund doesn't change it
+      credit: Math.max(-(customer.balance || 0), 0),
+    };
   }
 
   private async hasUnresolvedDispute(chargeId: string) {

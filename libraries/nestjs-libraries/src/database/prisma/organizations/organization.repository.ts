@@ -4,7 +4,10 @@ import { Injectable } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { CreateOrgUserDto } from '@gitroom/nestjs-libraries/dtos/auth/create.org.user.dto';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import {
+  DELETED_DATE,
+  makeId,
+} from '@gitroom/nestjs-libraries/services/make.is';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 
 @Injectable()
@@ -140,7 +143,7 @@ export class OrganizationRepository {
   }
 
   getImpersonateUser(name: string) {
-    // deleteAccount hashes the email and name of a deleted account
+    // the older deleted accounts have a hashed email and name
     const hash = (value: string) =>
       createHash('md5').update(value).digest('hex');
 
@@ -683,17 +686,6 @@ export class OrganizationRepository {
     });
   }
 
-  deleteOrganization(orgId: string) {
-    return this._organization.model.organization.update({
-      where: {
-        id: orgId,
-      },
-      data: {
-        deletedAt: new Date(),
-      },
-    });
-  }
-
   updateTeamMemberRole(orgId: string, userId: string, role: 'USER' | 'ADMIN') {
     return this._userOrg.model.userOrganization.update({
       where: {
@@ -721,6 +713,20 @@ export class OrganizationRepository {
       data: {
         revokedAt: new Date(),
       },
+    });
+  }
+
+  // The role is overwritten too, the date tells when that already happened
+  getDeletedOrgsOfAccount(userId: string) {
+    return this._organization.model.organization.findMany({
+      where: {
+        deletedAt: { not: null },
+        OR: [
+          { users: { some: { userId, role: Role.SUPERADMIN } } },
+          { users: { some: { userId } }, createdAt: DELETED_DATE },
+        ],
+      },
+      select: { id: true },
     });
   }
 
@@ -794,6 +800,9 @@ export class OrganizationRepository {
       },
       data: {
         shortlink,
+      },
+      select: {
+        shortlink: true,
       },
     });
   }
